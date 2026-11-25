@@ -1,0 +1,10 @@
+[Unit]
+Description=NVR health timer (every 5 min)
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+Unit=nvr-health.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=NVR power-loss recovery: repair corrupt tail segments
+After=local-fs.target nvr-store-ready.service
+Before=nvr-rec@.service
+
+[Service]
+Type=oneshot
+ExecStart=/data/nvr/bin/repair.sh
+
+[Install]
+WantedBy=multi-user.target

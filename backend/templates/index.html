@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NVR 管理平台</title>
+<style>
+  body{font-family:system-ui,"Microsoft YaHei",sans-serif;background:#f0f2f5;margin:0;padding:20px}
+  .top{display:flex;align-items:center;gap:14px;margin-bottom:16px;flex-wrap:wrap}
+  h1{font-size:20px;color:#333;margin:0}
+  .sub{font-size:12px;color:#999}
+  a{color:#1677ff;text-decoration:none;font-size:13px}
+  button{border:none;border-radius:6px;padding:7px 14px;font-size:13px;cursor:pointer;color:#fff}
+  .btn-start{background:#52c41a}.btn-stop{background:#ff4d4f}
+  button:disabled{background:#bfbfbf;cursor:not-allowed}
+  .disk{background:#fff;border-radius:10px;padding:16px 20px;box-shadow:0 1px 6px rgba(0,0,0,.06);margin-bottom:16px}
+  .bar{height:18px;background:#eef1f5;border-radius:9px;overflow:hidden;margin:10px 0 6px}
+  .fill{height:100%;background:linear-gradient(90deg,#52c41a,#faad14 80%,#ff4d4f);transition:width .5s}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+  .cam{background:#fff;border-radius:10px;padding:12px;box-shadow:0 1px 6px rgba(0,0,0,.06);cursor:pointer;border:2px solid transparent}
+  .cam:hover{border-color:#1677ff}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+  .ok{background:#52c41a}.warn{background:#faad14}.error{background:#ff4d4f}.no_data{background:#bfbfbf}.unknown{background:#bfbfbf}
+  .rec-on{background:#52c41a}.rec-off{background:#d9d9d9}
+  .cam b{font-size:15px;color:#333}
+  .meta{color:#888;font-size:12px;margin-top:6px;line-height:1.7}
+  .ctrl{margin-top:8px;display:flex;gap:6px}
+  .ctrl button{padding:4px 10px;font-size:12px}
+  .mini{background:#1677ff}.mini.off{background:#8c8c8c}
+  .stat{font-size:13px;color:#555;background:#fff;border-radius:6px;padding:6px 12px;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+  .pv{height:146px;background:#000;border-radius:6px;overflow:hidden;margin:8px 0 4px;position:relative}
+  .pv img,.pv video{width:100%;height:100%;object-fit:cover;display:block}
+  .pv .tag{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.55);color:#fff;font-size:11px;padding:2px 7px;border-radius:4px;pointer-events:none}
+  .hd{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .zbtn{background:#1677ff;border-radius:5px;width:26px;height:26px;padding:0;display:flex;align-items:center;justify-content:center;flex:0 0 auto}
+  .zbtn:hover{background:#4096ff}
+  /* 全屏放大：快照用独立图片层；实时直接把卡片预览区铺满（复用同一条流，不新增解码器） */
+  .fs{position:fixed;top:0;left:0;width:100vw;height:100vh;background:#000;z-index:9990;display:none;align-items:center;justify-content:center;margin:0;overflow:hidden}
+  .fs img{width:100%;height:100%;object-fit:contain;display:none}
+  .pv-fs{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;margin:0!important;border-radius:0!important;z-index:9991}
+  .pv-fs video{object-fit:contain!important}
+  .pv-fs .tag{display:none}
+  .fs-ui{position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:9999;display:none;pointer-events:none}
+  .fs-title{position:absolute;top:16px;left:18px;color:#fff;font-size:15px;background:rgba(255,255,255,.14);padding:7px 14px;border-radius:6px}
+  .fs-close{position:absolute;top:14px;right:16px;width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,.16);color:#fff;font-size:24px;line-height:1;padding:0;pointer-events:auto;display:flex;align-items:center;justify-content:center}
+  .fs-close:hover{background:rgba(255,255,255,.32)}
+  .fs-tag{position:absolute;right:18px;bottom:16px;background:rgba(255,255,255,.16);color:#fff;font-size:12px;padding:5px 11px;border-radius:5px}
+  body.fs-open{overflow:hidden}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>NVR 管理平台 <span class="sub">17 路海康子码流 · 循环录制 · 配额 3 天</span></h1>
+  <span class="stat" id="stat">加载中…</span>
+  <button class="btn-start" id="all-start" onclick="recAll('start')">▶ 全部开始录制</button>
+  <button class="btn-stop" id="all-stop" onclick="recAll('stop')">■ 全部停止录制</button>
+  <button id="mode-btn" style="background:#722ed1" onclick="toggleMode()">切换实时画面 ▶</button>
+  <a href="/settings" id="settings-btn" title="摄像头与流地址配置" style="background:#fa8c16;color:#fff;padding:7px 14px;border-radius:6px;font-weight:bold">⚙ 设置</a>
+  <a href="/logout">退出</a>
+</div>
+
+<div class="disk" id="disk">
+  <b style="color:#333">存储（严格配额 3 天 / 默认保留 2 天）</b>
+  <div class="bar"><div class="fill" id="fill" style="width:0%"></div></div>
+  <div class="meta" id="diskmeta">加载中…</div>
+</div>
+
+<div class="grid" id="cams">加载中…</div>
+
+<!-- 单路全屏：快照图片层 + 通用 UI 层（× 或 Esc 关闭） -->
+<div class="fs" id="fs"><img id="fs-img" alt=""></div>
+<div class="fs-ui" id="fs-ui">
+  <div class="fs-title" id="fs-title"></div>
+  <button class="fs-close" onclick="closeFs()" title="关闭（Esc）">×</button>
+  <div class="fs-tag" id="fs-tag"></div>
+</div>
+
+<script>
+const PLACEHOLDER='data:image/svg+xml;utf8,'+encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#1f1f1f"/><text x="320" y="190" fill="#888" font-size="28" text-anchor="middle" font-family="sans-serif">无信号 / 设备离线</text></svg>');
+let mode='snap';        // snap | live
+let camIds=null;        // 已构建的摄像头集合（避免轮询重建打断预览）
+let timers=[];          // 快照轮询定时器
+let fsCam=null;         // 当前全屏放大的摄像头（null=未放大）
+let fsTimer=null;       // 全屏快照轮询定时器
+
+function fmt(b){if(b>1024**3)return (b/1024**3).toFixed(1)+' GB';if(b>1024**2)return (b/1024**2).toFixed(0)+' MB';return (b/1024).toFixed(0)+' KB'}
+function age(s){if(s>=999999)return '无数据';if(s<60)return s+' 秒前';if(s<3600)return Math.round(s/60)+' 分钟前';return (s/3600).toFixed(1)+' 小时前'}
+function cn(s){return {ok:'正常',warn:'延迟',error:'中断',no_data:'无数据',unknown:'未知'}[s]||s}
+function rcn(s){return {active:'录制中',inactive:'已停止',failed:'故障',activating:'启动中',unknown:'未知'}[s]||s}
+
+async function recAll(action){
+  const msg=action==='start'
+    ?'确认开始全部 17 路录制？'
+    :'⚠ 确认停止全部录制？停止期间不再产生任何录像！';
+  if(!confirm(msg))return;
+  document.querySelectorAll('.top button').forEach(b=>b.disabled=true);
+  await fetch('/api/rec/all/'+action,{method:'POST'});
+  load();
+}
+async function recOne(cam,action,ev){
+  ev.stopPropagation();
+  if(action==='stop'&&!confirm('确认停止 .'+cam+' 的录制？'))return;
+  const btn=ev.target;btn.disabled=true;btn.textContent='…';
+  await fetch('/api/rec/'+cam+'/'+action,{method:'POST'});
+  load();
+}
+
+/* ---------- 预览模式 ---------- */
+function toggleMode(){
+  if(mode==='snap'){
+    if(!confirm('切换到实时画面：17 路同时拉流约 29 Mbps，当前 WiFi 链路较弱时可能卡顿。\n确认切换？'))return;
+    mode='live';
+    document.getElementById('mode-btn').textContent='■ 停止实时 · 切回快照';
+  }else{
+    mode='snap';
+    document.getElementById('mode-btn').textContent='切换实时画面 ▶';
+  }
+  applyMode();
+}
+function stopPreviews(){
+  timers.forEach(t=>{clearTimeout(t);clearInterval(t)});
+  timers=[];
+  document.querySelectorAll('.pv').forEach(e=>{e.innerHTML=''});
+}
+function applyMode(){
+  stopPreviews();
+  document.querySelectorAll('.pv').forEach((e,idx)=>{
+    const n=e.id.slice(3);
+    if(mode==='snap'){
+      e.innerHTML='<img id="img-'+n+'" alt="">';
+      const img=document.getElementById('img-'+n);
+      img.onerror=()=>{img.onerror=null;img.src=PLACEHOLDER};
+      const tick=()=>{
+        if(document.hidden)return;
+        img.onerror=()=>{img.onerror=null;img.src=PLACEHOLDER};
+        img.src='/snapshot/'+n+'?t='+Date.now();
+      };
+      timers.push(setTimeout(tick,idx*130));   // 错开请求，避免 17 路同时抓帧
+      timers.push(setInterval(tick,2000));
+      e.insertAdjacentHTML('beforeend','<span class="tag">快照 · 2s</span>');
+    }else{
+      e.innerHTML='<video src="/live/'+n+'" autoplay muted playsinline></video><span class="tag">实时</span>';
+      const v=e.querySelector('video');
+      v.onerror=()=>{e.innerHTML='<img src="'+PLACEHOLDER+'" alt="">'+e.querySelector('.tag').outerHTML};
+    }
+  });
+  if(fsCam)zoomCam(fsCam);   // 全屏层跟随模式切换（快照↔实时）
+}
+
+/* ---------- 单路全屏放大 ---------- */
+function zoomCam(n,ev){
+  if(ev)ev.stopPropagation();
+  if(fsTimer){clearTimeout(fsTimer);fsTimer=null}
+  document.querySelectorAll('.pv-fs').forEach(e=>e.classList.remove('pv-fs'));
+  const box=document.getElementById('fs'), img=document.getElementById('fs-img');
+  fsCam=n;
+  document.getElementById('fs-title').textContent='摄像头 . '+n;
+  document.getElementById('fs-ui').style.display='block';
+  document.body.classList.add('fs-open');
+  if(mode==='snap'){
+    img.style.display='block';
+    box.style.display='flex';
+    document.getElementById('fs-tag').textContent='快照 · 主码流 1080P';
+    const tick=()=>{
+      img.onerror=()=>{img.onerror=null;img.src=PLACEHOLDER;schedule()};
+      img.onload=()=>{img.onload=null;schedule()};
+      img.src='/snapshot/'+n+'?big=1&t='+Date.now();
+    };
+    const schedule=()=>{
+      if(fsTimer){clearTimeout(fsTimer)}
+      fsTimer=setTimeout(()=>{if(!document.hidden&&fsCam===n)tick()},1500);  // 上一帧到齐再抓，避免堆积
+    };
+    tick();
+  }else{
+    /* 实时：直接把该卡片预览区铺满整屏，复用同一条流（不新增连接/解码器） */
+    img.onerror=null; img.removeAttribute('src'); img.style.display='none';
+    box.style.display='none';
+    const pv=document.getElementById('pv-'+n);
+    document.getElementById('fs-tag').textContent='实时 · 单路';
+    if(pv){
+      let v=pv.querySelector('video');
+      if(!v){   // 极端情况：格子已回退成占位图，补建一个视频元素
+        pv.innerHTML='<video autoplay muted playsinline></video>';
+        v=pv.querySelector('video');
+        v.src='/live/'+n;
+      }
+      pv.classList.add('pv-fs');
+      v.muted=true;
+      const p=v.play(); if(p&&p.catch)p.catch(()=>{});
+    }
+  }
+}
+function closeFs(){
+  if(fsTimer){clearTimeout(fsTimer);fsTimer=null}
+  document.querySelectorAll('.pv-fs').forEach(e=>e.classList.remove('pv-fs'));
+  const img=document.getElementById('fs-img');
+  img.onerror=null; img.removeAttribute('src'); img.style.display='none';
+  document.getElementById('fs').style.display='none';
+  document.getElementById('fs-ui').style.display='none';
+  document.body.classList.remove('fs-open');
+  fsCam=null;
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&fsCam)closeFs()});
+
+/* ---------- 状态轮询（就地更新，不打断预览） ---------- */
+function buildGrid(cams){
+  document.getElementById('cams').innerHTML=cams.map(c=>
+    '<div class="cam" onclick="location.href=\'/cam/'+c.cam+'\'">'+
+    '<div class="hd"><b><span class="dot rec-off" id="dot-'+c.cam+'"></span>. '+c.cam+'</b>'+
+    '<span style="display:flex;align-items:center;gap:8px">'+
+      '<span style="color:#999;font-size:12px" id="rec-'+c.cam+'">—</span>'+
+      '<button class="zbtn" onclick="zoomCam(\''+c.cam+'\',event)" title="放大画面"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg></button>'+
+    '</span></div>'+
+    '<div class="pv" id="pv-'+c.cam+'"></div>'+
+    '<div class="meta" id="meta-'+c.cam+'"></div>'+
+    '<div class="ctrl" id="ctrl-'+c.cam+'"></div></div>').join('');
+}
+function updateCam(c){
+  const on=c.rec==='active';
+  const dot=document.getElementById('dot-'+c.cam);
+  dot.className='dot '+(on?'rec-on':'rec-off');
+  const rec=document.getElementById('rec-'+c.cam);
+  rec.textContent=rcn(c.rec);
+  rec.style.color=on?'#52c41a':'#999';
+  document.getElementById('meta-'+c.cam).innerHTML=
+    '健康：'+cn(c.state)+'　最新：'+(c.last?c.last.slice(9,11)+':'+c.last.slice(11,13):'—')+'（'+age(c.age_sec)+'）<br>分段数 '+c.segments;
+  document.getElementById('ctrl-'+c.cam).innerHTML=
+    (on?'<button class="mini off" onclick="recOne(\''+c.cam+'\',\'stop\',event)">■ 停止</button>'
+       :'<button class="mini" onclick="recOne(\''+c.cam+'\',\'start\',event)">▶ 开始</button>')+
+    '<button class="mini off" onclick="recOne(\''+c.cam+'\',\'restart\',event)">⟳ 重启</button>';
+}
+
+function load(){
+fetch('/api/overview').then(r=>r.json()).then(d=>{
+  const k=d.disk;
+  document.getElementById('fill').style.width=k.pct+'%';
+  document.getElementById('diskmeta').innerHTML=
+    '已用 <b>'+fmt(k.used)+'</b> / 配额 <b>'+fmt(k.total)+'</b>（'+k.pct+'%）　剩余可写 <b>'+fmt(k.free)+'</b>　｜　循环覆盖中（>2 天自动删除）';
+  const nOn=d.cams.filter(c=>c.rec==='active').length;
+  const st=document.getElementById('stat');
+  st.innerHTML='录制中 <b style="color:'+(nOn===d.cams.length?'#52c41a':'#fa8c16')+'">'+nOn+' / '+d.cams.length+'</b>';
+  document.getElementById('all-start').disabled=(nOn===d.cams.length);
+  document.getElementById('all-stop').disabled=(nOn===0);
+  const ids=d.cams.map(c=>c.cam).join(',');
+  if(camIds!==ids){        // 集合变化才重建（新装/卸载摄像头），否则就地更新
+    camIds=ids;
+    buildGrid(d.cams);
+    applyMode();
+  }
+  d.cams.forEach(updateCam);
+  document.querySelectorAll('.top button').forEach(b=>b.disabled=false);
+});
+}
+load();
+setInterval(load,60000);
+</script>
+</body>
+</html>

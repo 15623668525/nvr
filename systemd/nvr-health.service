@@ -1,0 +1,7 @@
+[Unit]
+Description=NVR health probe (writes health.json)
+
+[Service]
+Type=oneshot
+ExecStart=/data/nvr/bin/repair.sh
+ExecStart=/data/nvr/bin/health.sh

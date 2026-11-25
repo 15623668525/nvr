@@ -1,0 +1,6 @@
+[Unit]
+Description=NVR retention cleanup (2d) + watermark guard
+
+[Service]
+Type=oneshot
+ExecStart=/data/nvr/bin/cleanup.sh

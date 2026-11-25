@@ -1,0 +1,16 @@
+[Unit]
+Description=NVR Web UI (Flask, :8081)
+After=network.target nvr-store-ready.service
+Requires=nvr-store-ready.service
+
+[Service]
+Type=simple
+WorkingDirectory=/data/nvr/web
+ExecStart=/data/nvr/web/venv/bin/python /data/nvr/web/app.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

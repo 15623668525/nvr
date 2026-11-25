@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NVR 管理平台 · .{{cam}} 回放</title>
+<style>
+  body{font-family:system-ui,"Microsoft YaHei",sans-serif;background:#f0f2f5;margin:0;padding:20px}
+  .top{display:flex;align-items:center;gap:14px;margin-bottom:14px;flex-wrap:wrap}
+  h1{font-size:18px;color:#333;margin:0}
+  a{color:#1677ff;text-decoration:none;font-size:13px}
+  .datebox{background:#fff;border-radius:8px;padding:8px 14px;box-shadow:0 1px 6px rgba(0,0,0,.06);display:flex;gap:10px;align-items:center}
+  input[type=date]{border:1px solid #d9d9d9;border-radius:6px;padding:4px 8px}
+  .player{background:#000;border-radius:10px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.15);max-width:960px}
+  video{width:100%;max-height:540px;display:block;background:#000}
+  .list{background:#fff;border-radius:10px;padding:10px 16px;box-shadow:0 1px 6px rgba(0,0,0,.06);margin-top:14px}
+  .h{color:#666;font-size:13px;margin:12px 0 6px;font-weight:600}
+  .seg{display:inline-block;margin:3px;padding:6px 10px;background:#f5f7fa;border-radius:6px;font-size:12.5px;color:#333;cursor:pointer;border:1px solid transparent}
+  .seg:hover{border-color:#1677ff;color:#1677ff}
+  .size{color:#999;font-size:11px;margin-left:6px}
+  .hint{color:#888;font-size:12px;margin-top:10px}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>摄像头 .{{cam}}</h1>
+  <div class="datebox">
+    <a href="/cam/{{cam}}?date={{prev}}">‹ 前一天</a>
+    <input type="date" value="{{date[:4]}}-{{date[4:6]}}-{{date[6:]}}" onchange="go(this.value)">
+    <a href="/cam/{{cam}}?date={{next}}" style="{% if not next %}visibility:hidden{% endif %}">后一天 ›</a>
+  </div>
+  <a href="/">« 返回总览</a>
+</div>
+
+<div class="player">
+  <video id="v" controls preload="none"></video>
+</div>
+<div class="hint" id="hint">点击下方分段开始回放（首次打开需转封装约 2~5 秒）。<a id="dl" style="display:none" href="#">下载原始 MKV</a></div>
+
+<div class="list">
+  <div class="hint" style="margin:2px 0 6px">时间口径：服务器本地时间（Asia/Shanghai, UTC+8），文件名格式 YYYYMMDD-HHMMSS，10 分钟一段</div>
+  {% if not segments %}<div class="hint">该日期无录像</div>{% endif %}
+  {% set ns = namespace(h='') %}
+  {% for s in segments %}
+    {% set hh = s.name[9:11] %}
+    {% if hh != ns.h %}{% set ns.h = hh %}<div class="h">{{ hh }} 时</div>{% endif %}
+    <span class="seg" title="{{ s.name[9:11] }}:{{ s.name[11:13] }}:{{ s.name[13:15] }}（服务器本地时间）" onclick="play('{{s.name}}')">{{ s.name[9:11] }}:{{ s.name[11:13] }}<span class="size">{{ '%.0f'|format(s.size/1048576) }}MB</span></span>
+  {% endfor %}
+</div>
+
+<script>
+function go(v){v=v.replace(/-/g,'');location.href='/cam/{{cam}}?date='+v}
+const MB=x=>(x/1048576).toFixed(1);
+
+/* 分块 Range 下载 + 自动重试：该 WiFi 链路对持续 3~4 秒以上的高吞吐连接
+   会强制断开，2MB 分块约 0.2s 传完可稳定通过；失败自动重试 5 次 */
+async function fetchAll(url,total,hint){
+  const CHUNK=2*1048576, parts=new Array(Math.ceil(total/CHUNK));
+  let done=0;
+  for(let s=0;s<total;s+=CHUNK){
+    const e=Math.min(s+CHUNK,total)-1, idx=s/CHUNK;
+    let buf=null;
+    for(let t=0;t<5&&!buf;t++){
+      try{
+        const r=await fetch(url,{headers:{Range:'bytes='+s+'-'+e}});
+        if(r.status===200) return new Blob([await r.arrayBuffer()],{type:'video/mp4'}); // Range 被剥掉时整包兜底
+        if(r.status===206) buf=await r.arrayBuffer();
+        else throw new Error('HTTP '+r.status);
+      }catch(err){
+        if(t===4) throw err;
+        await new Promise(res=>setTimeout(res,400*(t+1)));
+      }
+    }
+    parts[idx]=buf; done+=buf.byteLength;
+    hint.firstChild.textContent='下载中 … '+MB(done)+' / '+MB(total)+'MB（'+Math.round(done*100/total)+'%）';
+  }
+  return new Blob(parts,{type:'video/mp4'});
+}
+
+async function play(fn){
+  const v=document.getElementById('v');
+  const hint=document.getElementById('hint');
+  const dl=document.getElementById('dl');
+  dl.style.display='inline';dl.href='/raw/{{cam}}/'+fn;
+  const url='/media/{{cam}}/'+fn;
+  try{
+    hint.firstChild.textContent='准备 '+fn+' …';
+    const probe=await fetch(url,{headers:{Range:'bytes=0-1'}});
+    let total=0;
+    if(probe.status===206) total=+probe.headers.get('Content-Range').split('/')[1];
+    else if(probe.ok) total=+probe.headers.get('Content-Length')||0;
+    if(!total){ hint.firstChild.textContent='无法获取录像大小'; return; }
+    const blob=await fetchAll(url,total,hint);
+    hint.firstChild.textContent='正在播放 '+fn;
+    v.src=URL.createObjectURL(blob);
+    v.play().catch(()=>{});
+  }catch(e){
+    hint.firstChild.textContent='加载失败：'+e+'（网络中断，可重试一次）';
+  }
+}
+</script>
+</body>
+</html>

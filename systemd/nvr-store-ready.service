@@ -1,0 +1,12 @@
+[Unit]
+Description=NVR loopback store (strict 1200G quota image)
+RequiresMountsFor=/data/nvr/bin
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/data/nvr/bin/store-mount.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

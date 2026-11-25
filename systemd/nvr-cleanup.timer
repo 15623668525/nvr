@@ -1,0 +1,10 @@
+[Unit]
+Description=NVR cleanup timer (every 10 min)
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+Unit=nvr-cleanup.service
+
+[Install]
+WantedBy=timers.target

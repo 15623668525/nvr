@@ -1,0 +1,19 @@
+[Unit]
+Description=NVR recorder cam-%i (Hikvision sub-stream)
+Documentation=file:/data/nvr/README.md
+After=local-fs.target network-online.target nvr-store-ready.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/data/nvr/bin/record.sh %i
+Restart=always
+RestartSec=5
+# 手动停止时 ffmpeg 被 SIGTERM 终止属预期，不记为 failed
+SuccessExitStatus=0 1 255 SIGTERM
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

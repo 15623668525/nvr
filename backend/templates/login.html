@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NVR 管理平台 - 登录</title>
+<style>
+  body{font-family:system-ui,"Microsoft YaHei",sans-serif;background:#f0f2f5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+  .card{background:#fff;padding:32px 40px;border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,.08);width:300px}
+  h2{margin:0 0 20px;text-align:center;color:#333}
+  input{width:100%;box-sizing:border-box;padding:10px;margin:6px 0 14px;border:1px solid #d9d9d9;border-radius:6px;font-size:14px}
+  button{width:100%;padding:10px;background:#1677ff;color:#fff;border:0;border-radius:6px;font-size:15px;cursor:pointer}
+  .err{color:#d4380d;font-size:13px;text-align:center;min-height:18px}
+</style>
+</head>
+<body>
+<form class="card" method="post">
+  <h2>NVR 管理平台</h2>
+  <div class="err">{{ error or '' }}</div>
+  <input name="user" placeholder="用户名" autocomplete="username" required>
+  <input name="password" type="password" placeholder="密码" autocomplete="current-password" required>
+  <button type="submit">登 录</button>
+</form>
+</body>
+</html>

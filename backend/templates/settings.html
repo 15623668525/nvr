@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NVR 管理平台 · 配置管理</title>
+<style>
+  body{font-family:system-ui,"Microsoft YaHei",sans-serif;background:#f0f2f5;margin:0;padding:20px;color:#333}
+  .top{display:flex;align-items:center;gap:14px;margin-bottom:16px;flex-wrap:wrap}
+  h1{font-size:20px;margin:0}
+  .sub{font-size:12px;color:#999}
+  a{color:#1677ff;text-decoration:none;font-size:13px}
+  button{border:none;border-radius:6px;padding:8px 16px;font-size:13px;cursor:pointer;color:#fff}
+  .primary{background:#1677ff}.add{background:#52c41a}.ghost{background:#8c8c8c}.del{background:#ff4d4f;padding:5px 10px;font-size:12px}
+  button:disabled{background:#bfbfbf;cursor:not-allowed}
+  .card{background:#fff;border-radius:10px;padding:16px 20px;box-shadow:0 1px 6px rgba(0,0,0,.06);margin-bottom:14px}
+  .hint{color:#888;font-size:12px;line-height:1.8}
+  .hint code{background:#f5f7fa;padding:1px 5px;border-radius:4px;color:#d4380d}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{border-bottom:1px solid #f0f0f0;padding:8px 6px;text-align:left;vertical-align:top}
+  th{color:#666;font-weight:500;white-space:nowrap;background:#fafafa}
+  td input[type=text]{width:100%;box-sizing:border-box;border:1px solid #d9d9d9;border-radius:5px;padding:5px 7px;font-size:12.5px;font-family:var(--font-mono,Consolas,monospace)}
+  td.num input{width:62px}
+  td input:disabled{background:#f5f5f5;color:#999}
+  .state{font-size:12px;white-space:nowrap}
+  .on{color:#52c41a}.off{color:#999}.bad{color:#ff4d4f}
+  .urlnote{font-size:11px;color:#aaa;display:block;margin-top:3px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #msg{font-size:13px;min-height:20px;margin:6px 0;color:#1677ff;white-space:pre-wrap}
+  #msg.err{color:#ff4d4f}
+  .foot{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>配置管理 <span class="sub">摄像头与流地址 · cameras.list (0600)</span></h1>
+  <a href="/">« 返回总览</a>
+  <a href="/logout">退出</a>
+</div>
+
+<div class="card hint">
+  每行一个摄像头。<code>{cam}</code> = 标识，<code>{pw}</code> = 密码；流地址留空则自动使用默认海康子码流/主码流模板。
+  密码留空用 <code>-</code> 表示无密码。取消勾选"启用"即停用该路（不删除录像）。
+  保存后自动对新加/改动的录制单元执行 enable / restart / disable，<b>正在写入的分段不受影响</b>。
+</div>
+
+<div class="card">
+  <div id="msg"></div>
+  <table>
+    <thead><tr>
+      <th>启用</th><th>标识</th><th>密码</th><th>子码流 URL</th><th>主码流 URL（全屏用）</th><th>备注</th><th>状态</th><th>操作</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+
+<div class="card foot">
+  <button class="add" onclick="addRow()">+ 添加摄像头</button>
+  <button class="primary" id="save" onclick="saveAll()">保存并应用</button>
+  <button class="ghost" onclick="location.reload()">放弃修改</button>
+  <span class="hint">共 <span id="cnt">0</span> 路配置</span>
+</div>
+
+<script>
+let rows = [];
+const DEF = { sub: {{ default_sub|tojson }}, main: {{ default_main|tojson }} };
+const $ = id => document.getElementById(id);
+function msg(t, err){ const e=$('msg'); e.textContent=t; e.className=err?'err':''; }
+
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function urlOf(r, key){
+  let t = r[key] || (key==='sub'?DEF.sub:DEF.main);
+  return t.replace(/\{cam\}/g, r.num).replace(/\{pw\}/g, r.pw||'');
+}
+function render(){
+  $('rows').innerHTML = rows.map((r,i)=>{
+    const state = r.enabled
+      ? (r.rec==='active' ? '<span class="state on">● 录制中</span>'
+         : r.rec==='inactive' ? '<span class="state off">○ 已停止</span>'
+         : r.rec==='failed' ? '<span class="state bad">● 故障</span>'
+         : `<span class="state">${esc(r.rec||'?')}</span>`)
+      : '<span class="state off">— 未启用</span>';
+    return `<tr>
+      <td><input type="checkbox" data-i="${i}" data-k="enabled" ${r.enabled?'checked':''}></td>
+      <td class="num"><input type="text" data-i="${i}" data-k="num" value="${esc(r.num)}" maxlength="24"></td>
+      <td><input type="text" data-i="${i}" data-k="pw" value="${esc(r.pw)}" placeholder="-"></td>
+      <td><input type="text" data-i="${i}" data-k="sub" value="${esc(r.sub)}" placeholder="${esc(DEF.sub)}">
+          <span class="urlnote" title="${esc(urlOf(r,'sub'))}">→ ${esc(urlOf(r,'sub'))}</span></td>
+      <td><input type="text" data-i="${i}" data-k="main" value="${esc(r.main)}" placeholder="${esc(DEF.main)}">
+          <span class="urlnote" title="${esc(urlOf(r,'main'))}">→ ${esc(urlOf(r,'main'))}</span></td>
+      <td><input type="text" data-i="${i}" data-k="note" value="${esc(r.note)}"></td>
+      <td>${state}</td>
+      <td><button class="del" onclick="delRow(${i})">删除</button></td>
+    </tr>`;
+  }).join('');
+  $('cnt').textContent = rows.length;
+}
+$('rows').addEventListener('input', e=>{
+  const i=e.target.dataset.i, k=e.target.dataset.k;
+  if(i===undefined||!k)return;
+  rows[i][k]=e.target.value;
+  if(k==='num'||k==='pw'||k==='sub'||k==='main'){
+    const tr=e.target.closest('tr');
+    const a=tr.querySelectorAll('.urlnote');
+    if(a[0]){a[0].textContent='→ '+urlOf(rows[i],'sub');a[0].title=urlOf(rows[i],'sub')}
+    if(a[1]){a[1].textContent='→ '+urlOf(rows[i],'main');a[1].title=urlOf(rows[i],'main')}
+  }
+});
+$('rows').addEventListener('change', e=>{
+  if(e.target.dataset.k==='enabled'){rows[e.target.dataset.i].enabled=e.target.checked;render()}
+});
+function addRow(){
+  let n=1; const used=new Set(rows.map(r=>r.num));
+  while(used.has(String(n)))n++;
+  rows.push({num:String(n),pw:'',sub:'',main:'',note:'',enabled:true,rec:'unknown'});
+  render();
+  const inputs=document.querySelectorAll('#rows tr:last-child input[type=text]');
+  if(inputs[0])inputs[0].focus();
+}
+function delRow(i){
+  if(!confirm('删除该行配置？对应录制单元将被停用，已录文件保留。'))return;
+  rows.splice(i,1);render();
+}
+async function saveAll(){
+  const bad=rows.filter(r=>!/^[A-Za-z0-9_-]{1,24}$/.test(r.num));
+  if(bad.length){msg('标识只能含字母/数字/下划线/连字符，且不能为空：'+bad.map(r=>r.num).join(','),true);return}
+  if(!confirm('保存配置并应用到录制服务？'))return;
+  $('save').disabled=true; msg('保存中…');
+  try{
+    const r=await fetch('/api/cameras',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({cameras:rows.map(x=>({num:x.num,pw:x.pw||'-',sub:x.sub||'-',main:x.main||'-',note:x.note,enabled:x.enabled}))})});
+    const d=await r.json();
+    if(!d.ok){msg(d.error||'保存失败',true);return}
+    let s=`已保存 ${d.saved} 路配置`;
+    if(d.actions.length) s+='\n'+d.actions.map(a=>`${a.num}: ${a.action} ${a.ok?'成功':'失败 '+a.detail}`).join('\n');
+    msg(s);
+    setTimeout(()=>location.reload(),1200);
+  }catch(e){msg('请求失败：'+e,true)}
+  finally{$('save').disabled=false}
+}
+fetch('/api/cameras').then(r=>r.json()).then(d=>{rows=d.cameras;render()})
+  .catch(e=>msg('加载配置失败：'+e,true));
+</script>
+</body>
+</html>

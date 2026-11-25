@@ -1,0 +1,27 @@
+# 真实凭据与现场配置（只提交 .example）
+cameras.list
+web.json
+WEB_PASSWORD.txt
+ACCESS_TOKEN.txt
+.env
+
+# 运行数据
+recordings/
+webcache/
+.logs/
+.store/
+*.mkv
+*.part
+*.tmp
+
+# 备份与缓存
+*.bak-*
+*.bak
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# 编辑器/系统
+.DS_Store
+Thumbs.db
