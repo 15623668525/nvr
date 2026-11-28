@@ -68,14 +68,35 @@
 function go(v){v=v.replace(/-/g,'');location.href='/cam/{{cam}}?date='+v}
 const MB=x=>(x/1048576).toFixed(1);
 
-/* 回放倍速：1x / 2x / 4x / 8x / 16x（浏览器原生 playbackRate，最高档 16x） */
+/* 回放倍速：1x/2x/4x 用原生 playbackRate；8x/16x 用跳帧快进
+   实测原生 >4x 时解码器持续掉帧（waiting 反复触发、概率性卡死），
+   高倍速改为 1x 轻量解码 + 每 500ms 按目标倍率前移播放位置，保证时钟稳定推进 */
 const player=document.getElementById('v');
-let curRate=1;
+let curRate=1, speedTimer=null, speedBaseT=0, speedBaseMs=0;
+function stopSpeed(){
+  if(speedTimer){ clearInterval(speedTimer); speedTimer=null; }
+}
+function startSpeed(r){
+  stopSpeed();
+  speedBaseT=player.currentTime; speedBaseMs=performance.now();
+  speedTimer=setInterval(()=>{
+    if(player.paused||player.ended){ stopSpeed(); return; }
+    const want=speedBaseT+(performance.now()-speedBaseMs)/1000*r;
+    try{ player.currentTime=Math.min(player.duration||want,want); }catch(e){}
+  },500);
+}
 function applyRate(){
-  try{ player.playbackRate=curRate; }catch(e){}
-  const actual=Math.round(player.playbackRate*100)/100;
-  document.getElementById('spdnote').textContent =
-    actual < curRate ? '（浏览器限速，实际 '+actual+'x）' : '';
+  stopSpeed();
+  const note=document.getElementById('spdnote');
+  if(curRate>4){
+    try{ player.playbackRate=1; }catch(e){}
+    startSpeed(curRate);
+    note.textContent='（跳帧快进 '+curRate+'x）';
+  }else{
+    try{ player.playbackRate=curRate; }catch(e){}
+    const actual=Math.round(player.playbackRate*100)/100;
+    note.textContent=actual<curRate?'（浏览器限速，实际 '+actual+'x）':'';
+  }
 }
 function setRate(r){
   curRate=r;
@@ -83,7 +104,10 @@ function setRate(r){
   applyRate();
 }
 player.addEventListener('loadedmetadata',applyRate);
-player.addEventListener('play',()=>{ if(player.playbackRate!==curRate) applyRate(); });
+/* 用户手动暂停/拖动进度条后重新对齐基准，避免定时器把进度拉回去 */
+player.addEventListener('pause',stopSpeed);
+player.addEventListener('play',()=>{ if(curRate>4) startSpeed(curRate); });
+player.addEventListener('seeked',()=>{ if(curRate>4) startSpeed(curRate); });
 
 /* 分块 Range 下载 + 自动重试：该 WiFi 链路对持续 3~4 秒以上的高吞吐连接
    会强制断开，2MB 分块约 0.2s 传完可稳定通过；失败自动重试 5 次 */
