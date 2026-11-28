@@ -19,6 +19,13 @@
   .seg:hover{border-color:#1677ff;color:#1677ff}
   .size{color:#999;font-size:11px;margin-left:6px}
   .hint{color:#888;font-size:12px;margin-top:10px}
+  .speedbar{display:flex;align-items:center;gap:6px;margin-top:10px;flex-wrap:wrap}
+  .speedbar>span{font-size:12.5px;color:#666;margin-right:2px}
+  .spd{background:#fff;border:1px solid #d9d9d9;border-radius:6px;padding:5px 11px;font-size:12.5px;color:#333;cursor:pointer;font-family:inherit}
+  .spd:hover{border-color:#1677ff;color:#1677ff}
+  .spd.on{background:#1677ff;border-color:#1677ff;color:#fff;font-weight:600}
+  .spd.fast.on{background:#fa8c16;border-color:#fa8c16}
+  .spdnote{color:#fa8c16;font-size:12px;margin-left:4px}
 </style>
 </head>
 <body>
@@ -34,6 +41,15 @@
 
 <div class="player">
   <video id="v" controls preload="none"></video>
+</div>
+<div class="speedbar" id="speedbar">
+  <span>播放倍速</span>
+  <button type="button" class="spd on" data-rate="1" onclick="setRate(1)">1x</button>
+  <button type="button" class="spd" data-rate="2" onclick="setRate(2)">2x</button>
+  <button type="button" class="spd" data-rate="4" onclick="setRate(4)">4x</button>
+  <button type="button" class="spd fast" data-rate="8" onclick="setRate(8)">8x</button>
+  <button type="button" class="spd fast" data-rate="16" onclick="setRate(16)">16x</button>
+  <span class="spdnote" id="spdnote"></span>
 </div>
 <div class="hint" id="hint">点击下方分段开始回放（首次打开需转封装约 2~5 秒）。<a id="dl" style="display:none" href="#">下载原始 MKV</a></div>
 
@@ -51,6 +67,23 @@
 <script>
 function go(v){v=v.replace(/-/g,'');location.href='/cam/{{cam}}?date='+v}
 const MB=x=>(x/1048576).toFixed(1);
+
+/* 回放倍速：1x / 2x / 4x / 8x / 16x（浏览器原生 playbackRate，最高档 16x） */
+const player=document.getElementById('v');
+let curRate=1;
+function applyRate(){
+  try{ player.playbackRate=curRate; }catch(e){}
+  const actual=Math.round(player.playbackRate*100)/100;
+  document.getElementById('spdnote').textContent =
+    actual < curRate ? '（浏览器限速，实际 '+actual+'x）' : '';
+}
+function setRate(r){
+  curRate=r;
+  document.querySelectorAll('#speedbar .spd').forEach(b=>b.classList.toggle('on',+b.dataset.rate===r));
+  applyRate();
+}
+player.addEventListener('loadedmetadata',applyRate);
+player.addEventListener('play',()=>{ if(player.playbackRate!==curRate) applyRate(); });
 
 /* 分块 Range 下载 + 自动重试：该 WiFi 链路对持续 3~4 秒以上的高吞吐连接
    会强制断开，2MB 分块约 0.2s 传完可稳定通过；失败自动重试 5 次 */
@@ -93,6 +126,7 @@ async function play(fn){
     const blob=await fetchAll(url,total,hint);
     hint.firstChild.textContent='正在播放 '+fn;
     v.src=URL.createObjectURL(blob);
+    applyRate();
     v.play().catch(()=>{});
   }catch(e){
     hint.firstChild.textContent='加载失败：'+e+'（网络中断，可重试一次）';
