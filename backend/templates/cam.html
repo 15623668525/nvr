@@ -51,7 +51,7 @@
   <button type="button" class="spd fast" data-rate="16" onclick="setRate(16)">16x</button>
   <span class="spdnote" id="spdnote"></span>
 </div>
-<div class="hint" id="hint">点击下方分段开始回放（首次打开需转封装约 2~5 秒）。<a id="dl" style="display:none" href="#">下载原始 MKV</a></div>
+<div class="hint" id="hint">点击下方分段开始回放（边下边播，转封装缓存命中后约 1~2 秒起播；首次转封装约 2~5 秒）。<a id="dl" style="display:none" href="#">下载原始 MKV</a></div>
 
 <div class="list">
   <div class="hint" style="margin:2px 0 6px">时间口径：服务器本地时间（Asia/Shanghai, UTC+8），文件名格式 YYYYMMDD-HHMMSS，10 分钟一段</div>
@@ -109,6 +109,270 @@ player.addEventListener('pause',stopSpeed);
 player.addEventListener('play',()=>{ if(curRate>4) startSpeed(curRate); });
 player.addEventListener('seeked',()=>{ if(curRate>4) startSpeed(curRate); });
 
+/* ---------- MSE 流式回放 ----------
+   数据流：2MB 分块 Range 抓取（重试对抗 WiFi 断流，与整段模式共用策略）
+   → box 对齐累积器（MSE 只接受完整 mp4 box；媒体段按 moof..mdat 成组）
+   → SourceBuffer 顺序追加 → 边下边播。
+   服务端零改动：/media 输出的 fMP4（empty_moov）本就支持 Range 渐进访问。
+   远距离向前 seek 超前下载头时跳过分片直送目标位置（约 10 倍下载余量）；
+   向后 seek 到已丢弃区间时重建管线。任何异常自动回落整段 Blob 模式。 */
+let stream=null;
+const BLOB_MODE=/[?&]blob=1/.test(location.search);
+function mseReady(){
+  return !BLOB_MODE&&!!window.MediaSource&&!!MediaSource.isTypeSupported;
+}
+
+async function play(fn){
+  const hint=document.getElementById('hint');
+  const dl=document.getElementById('dl');
+  dl.style.display='inline'; dl.href='/raw/{{cam}}/'+fn;
+  const url='/media/{{cam}}/'+fn;
+  try{
+    hint.firstChild.textContent='准备 '+fn+' …';
+    const probe=await fetch(url,{headers:{Range:'bytes=0-1'}});
+    let total=0;
+    if(probe.status===206) total=+probe.headers.get('Content-Range').split('/')[1];
+    else if(probe.ok) total=+probe.headers.get('Content-Length')||0;
+    if(!total){ hint.firstChild.textContent='无法获取录像大小'; return; }
+    stopStream();
+    if(mseReady()) startStream(url,total,fn,hint);
+    else blobPlay(url,total,fn,hint);
+  }catch(e){
+    hint.firstChild.textContent='加载失败：'+e+'（网络中断，可重试一次）';
+  }
+}
+
+function startStream(url,total,fn,hint,opt){
+  opt=opt||{};
+  const ms=new MediaSource();
+  const st={ac:new AbortController(),url,total,fn,hint,ms,ours:URL.createObjectURL(ms),
+    sb:null,ts:90000,acc:null,hold:[],cur:null,queue:[],got:0,
+    eof:false,done:false,eos:false,started:false,
+    seekTo:opt.seekTo!=null?opt.seekTo:null,skipUntil:opt.skipUntil||0,
+    dead:false,fbdone:false};
+  stream=st;
+  player.src=st.ours;
+  ms.addEventListener('sourceopen',()=>streamFetch(st),{once:true});
+  ms.addEventListener('error',()=>fallbackBlob(st,'MSE 错误'));
+}
+
+function stopStream(){
+  const st=stream; if(!st) return;
+  st.dead=true;
+  try{ st.ac.abort(); }catch(e){}
+  try{
+    if(st.ms.readyState==='open'){
+      for(let i=st.ms.sourceBuffers.length-1;i>=0;i--){
+        try{ st.ms.removeSourceBuffer(st.ms.sourceBuffers[i]); }catch(e){}
+      }
+      st.ms.endOfStream();
+    }
+  }catch(e){}
+  try{ URL.revokeObjectURL(st.ours); }catch(e){}
+  stream=null;
+}
+
+async function streamFetch(st){
+  const CHUNK=2*1048576;
+  try{
+    for(let s=0;s<st.total&&!st.dead;s+=CHUNK){
+      const e=Math.min(s+CHUNK,st.total)-1;
+      const ab=await fetchRange(st.url,s,e,st.ac);
+      if(st.dead) return;
+      if(ab&&ab.whole){ st.got=st.total; feedBox(st,new Uint8Array(ab.buf)); break; }
+      st.got+=ab.byteLength;
+      feedBox(st,new Uint8Array(ab));
+      progressHint(st);
+    }
+    if(st.dead) return;
+    if(!st.sb){ fallbackBlob(st,'无有效媒体分片'); return; }
+    st.eof=true; processBoxes(st); flushGroup(st);
+    st.done=true; pump(st);
+  }catch(err){
+    if(st.dead) return;
+    fallbackBlob(st,'网络中断');
+  }
+}
+
+async function fetchRange(url,s,e,ac){
+  for(let t=0;t<5;t++){
+    try{
+      const r=await fetch(url,{headers:{Range:'bytes='+s+'-'+e},signal:ac.signal});
+      if(r.status===206) return await r.arrayBuffer();
+      if(r.status===200) return {whole:true,buf:await r.arrayBuffer()};  // Range 被剥掉时整包兜底
+      throw new Error('HTTP '+r.status);
+    }catch(err){
+      if(ac.signal.aborted) throw err;
+      if(t===4) throw err;
+      await new Promise(res=>setTimeout(res,400*(t+1)));
+    }
+  }
+}
+
+function u8concat(a,b){
+  const o=new Uint8Array(a.length+b.length); o.set(a); o.set(b,a.length); return o;
+}
+function u8cat(arrs){
+  let n=0; for(const a of arrs)n+=a.length;
+  const o=new Uint8Array(n); let p=0;
+  for(const a of arrs){ o.set(a,p); p+=a.length; }
+  return o;
+}
+function feedBox(st,u8){
+  if(st.dead) return;
+  st.acc=st.acc?u8concat(st.acc,u8):u8;
+  processBoxes(st);
+}
+
+/* box 对齐累积器：读盒头攒完整 box；moof 开启新媒体段组、mdat 收尾即成组可追加；
+   ftyp/moov 攒进 hold 作为初始化段；free/skip 等填充盒直接丢弃 */
+function processBoxes(st){
+  for(;;){
+    if(st.acc.length<8) return;
+    const dv=new DataView(st.acc.buffer,st.acc.byteOffset,st.acc.byteLength);
+    let size=dv.getUint32(0);
+    if(size===1){
+      if(st.acc.length<16) return;
+      size=Number(dv.getBigUint64(8));
+    }
+    if(size===0){ if(!st.eof) return; size=st.acc.length; }
+    if(st.acc.length<size) return;
+    const type=String.fromCharCode(st.acc[4],st.acc[5],st.acc[6],st.acc[7]);
+    const box=st.acc.slice(0,size);
+    st.acc=st.acc.slice(size);
+    onBox(st,type,box);
+  }
+}
+function onBox(st,type,box){
+  if(type==='free'||type==='skip') return;
+  if(type==='moof'){ flushHold(st); flushGroup(st); st.cur=[box]; return; }
+  if(type==='mdat'){ if(st.cur) st.cur.push(box); flushGroup(st); return; }
+  if(type==='ftyp'||type==='moov'){ st.hold.push(box); return; }
+  if(st.cur) st.cur.push(box); else st.hold.push(box);
+}
+function flushGroup(st){
+  if(st.cur&&st.cur.length) enqueue(st,u8cat(st.cur),false);
+  st.cur=null;
+}
+function flushHold(st){
+  if(!st.hold.length) return;
+  const init=u8cat(st.hold); st.hold=[];
+  if(st.sb){ enqueue(st,init,true); return; }
+  initSource(st,init);
+}
+
+function initSource(st,init){
+  /* 编解码串按 init 段实际轨道动态生成：无音频轨的分段不能声明 mp4a，
+     否则 Chrome 会拒绝 init 追加（BUG：摄像头无音频时 SourceBuffer error 回退） */
+  let codec=null,ts=90000;
+  try{ codec=parseAvcCodec(init); ts=parseTimescale(init)||90000; }catch(e){}
+  if(!codec){ fallbackBlob(st,'无法识别视频编码'); return; }
+  let mime='video/mp4; codecs="'+codec+'"';
+  try{
+    if(findTag(init,'soun')>=0){
+      if(findTag(init,'mp4a')<0){ fallbackBlob(st,'音频编码不支持'); return; }
+      mime='video/mp4; codecs="'+codec+',mp4a.40.2"';
+    }
+  }catch(e){}
+  if(!MediaSource.isTypeSupported(mime)){ fallbackBlob(st,'编解码不受支持'); return; }
+  try{
+    st.ts=ts;
+    const sb=st.ms.addSourceBuffer(mime);
+    sb.mode='segments';
+    sb.addEventListener('updateend',()=>{ afterAppend(st); pump(st); });
+    sb.addEventListener('error',()=>fallbackBlob(st,'SourceBuffer 错误'));
+    st.sb=sb;
+    enqueue(st,init,true);
+  }catch(e){ fallbackBlob(st,'SourceBuffer 创建失败'); }
+}
+
+function enqueue(st,bytes,isInit){
+  st.queue.push({bytes,isInit:!!isInit});
+  pump(st);
+}
+function pump(st){
+  if(st.dead||st.fbdone||!st.sb||st.sb.updating||!st.queue.length) return;
+  const item=st.queue.shift();
+  if(!item.isInit&&st.skipUntil>0){
+    const raw=fragTime(item.bytes);
+    if(raw!=null&&raw/st.ts<st.skipUntil-0.3){ afterAppend(st); pump(st); return; }
+    st.skipUntil=0;
+  }
+  try{ st.sb.appendBuffer(item.bytes); }
+  catch(e){ fallbackBlob(st,'append 异常'); }
+}
+function afterAppend(st){
+  if(st.dead||st.fbdone||!st.sb) return;
+  const b=st.sb.buffered;
+  if(!st.started&&b.length){
+    st.started=true;
+    if(st.seekTo!=null){ try{ player.currentTime=st.seekTo; }catch(e){} st.seekTo=null; }
+    applyRate();
+    player.play().catch(()=>{});
+  }
+  if(st.done&&!st.eos&&!st.queue.length&&!st.sb.updating){
+    st.eos=true;
+    try{ st.ms.endOfStream(); }catch(e){}
+  }
+  progressHint(st);
+}
+
+/* 解析辅助：从初始化段取 avcC 编码串与 mdhd 时间基准；从媒体段取 tfdt 解码时间 */
+function findTag(u8,tag){
+  const a=tag.charCodeAt(0),b=tag.charCodeAt(1),c=tag.charCodeAt(2),d=tag.charCodeAt(3);
+  for(let i=0;i<u8.length-3;i++){
+    if(u8[i]===a&&u8[i+1]===b&&u8[i+2]===c&&u8[i+3]===d) return i;
+  }
+  return -1;
+}
+function parseAvcCodec(init){
+  const m=findTag(init,'avcC');
+  if(m<0||m+8>init.length) return null;
+  const h=x=>('0'+x.toString(16)).slice(-2);
+  return 'avc1.'+h(init[m+5])+h(init[m+6])+h(init[m+7]);
+}
+function parseTimescale(init){
+  const m=findTag(init,'mdhd');
+  if(m<0||m+28>init.length) return null;
+  const dv=new DataView(init.buffer,init.byteOffset,init.byteLength);
+  return init[m+4]===1?dv.getUint32(m+24):dv.getUint32(m+16);
+}
+function fragTime(bytes){
+  const m=findTag(bytes,'tfdt');
+  if(m<0) return null;
+  const dv=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  return bytes[m+4]===1?Number(dv.getBigUint64(m+8)):dv.getUint32(m+8);
+}
+
+player.addEventListener('seeking',()=>{
+  const st=stream;
+  if(!st||st.dead||st.fbdone||!st.sb||!st.sb.buffered.length) return;
+  const t=player.currentTime,b=st.sb.buffered;
+  if(t>=b.start(0)-0.5&&t<=b.end(b.length-1)+0.5) return;
+  /* 下载头对应的大致时间点（下载速度约为播放 10 倍） */
+  const headSec=(st.got/Math.max(st.total,1))*(player.duration||0);
+  if(t>headSec+1){ st.skipUntil=t; }
+  else{ const {url,total,fn,hint}=st; stopStream(); startStream(url,total,fn,hint,{seekTo:t,skipUntil:t}); }
+});
+
+function progressHint(st){
+  if(st.dead||st.fbdone) return;
+  const b=st.sb&&st.sb.buffered;
+  const buf=b&&b.length?(b.end(b.length-1)-b.start(0)):0;
+  st.hint.firstChild.textContent='流式播放中 · 已下载 '+MB(st.got)+'/'+MB(st.total)
+    +'MB · 缓冲 '+buf.toFixed(0)+'s'+(st.eof?' · 下载完成':'');
+}
+
+function fallbackBlob(st,why){
+  if(st.fbdone) return;
+  st.fbdone=true;
+  window.__fbReason=why;   /* 便于排查回退原因 */
+  const {url,total,fn,hint}=st;
+  stopStream();
+  blobPlay(url,total,fn,hint,why);
+}
+
+/* ---------- 整段 Blob 模式（回退 / MSE 不可用 / ?blob=1 强制） ---------- */
 /* 分块 Range 下载 + 自动重试：该 WiFi 链路对持续 3~4 秒以上的高吞吐连接
    会强制断开，2MB 分块约 0.2s 传完可稳定通过；失败自动重试 5 次 */
 async function fetchAll(url,total,hint){
@@ -134,24 +398,14 @@ async function fetchAll(url,total,hint){
   return new Blob(parts,{type:'video/mp4'});
 }
 
-async function play(fn){
-  const v=document.getElementById('v');
-  const hint=document.getElementById('hint');
-  const dl=document.getElementById('dl');
-  dl.style.display='inline';dl.href='/raw/{{cam}}/'+fn;
-  const url='/media/{{cam}}/'+fn;
+async function blobPlay(url,total,fn,hint,why){
   try{
-    hint.firstChild.textContent='准备 '+fn+' …';
-    const probe=await fetch(url,{headers:{Range:'bytes=0-1'}});
-    let total=0;
-    if(probe.status===206) total=+probe.headers.get('Content-Range').split('/')[1];
-    else if(probe.ok) total=+probe.headers.get('Content-Length')||0;
-    if(!total){ hint.firstChild.textContent='无法获取录像大小'; return; }
+    hint.firstChild.textContent=why?('整段模式回退（'+why+'）· 下载中 … '):'下载中 … ';
     const blob=await fetchAll(url,total,hint);
     hint.firstChild.textContent='正在播放 '+fn;
-    v.src=URL.createObjectURL(blob);
+    player.src=URL.createObjectURL(blob);
     applyRate();
-    v.play().catch(()=>{});
+    player.play().catch(()=>{});
   }catch(e){
     hint.firstChild.textContent='加载失败：'+e+'（网络中断，可重试一次）';
   }
